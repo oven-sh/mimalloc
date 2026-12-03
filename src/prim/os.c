@@ -59,6 +59,9 @@ size_t _mi_os_large_page_size(void) {
 }
 
 // minimal purge size. Can be larger than the page size if transparent huge pages are enabled.
+// Every discard keeps to it: the ranges are chosen in `arena/arena-alloc.c` (`mi_arena_try_purge`, `_mi_arenas_free`)
+// and in `alloc/page.c` (`mi_page_purge_holes_now`, `mi_page_unformed_tail_todo`). Not here and not in the
+// primitives below: those are told what to discard, and whoever tells them relies on it being done.
 size_t _mi_os_minimal_purge_size(void) {
   size_t minsize = mi_option_get_size(mi_option_minimal_purge_size);
   if (minsize != 0) {

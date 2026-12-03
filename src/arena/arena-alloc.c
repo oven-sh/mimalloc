@@ -285,6 +285,9 @@ void* _mi_arenas_alloc(mi_heap_t* heap, size_t size, bool commit, bool allow_lar
 static long mi_arena_purge_delay(void);
 static bool mi_arena_purge(mi_arena_t* arena, size_t slice_index, size_t slice_count);
 static void mi_arena_schedule_purge(mi_arena_t* arena, size_t slice_index, size_t slice_count, long delay);
+static size_t mi_arena_purge_min_slices(void);
+static void mi_arena_purge_whole_groups(size_t slice_index, size_t slice_count, size_t minslices, size_t* whole_index, size_t* whole_count);
+static void mi_arena_purge_edges_at_free(mi_arena_t* arena, size_t slice_index, size_t slice_count, size_t whole_index, size_t whole_count, size_t minslices, long purge_delay);
 
 void _mi_arenas_free(mi_subproc_t* subproc, void* p, size_t size, mi_memid_t memid) {
   if (p==NULL) return;
@@ -321,12 +324,19 @@ void _mi_arenas_free(mi_subproc_t* subproc, void* p, size_t size, mi_memid_t mem
     }
 
     // <0 = no purging, 0 = purge now, >0 = delay in milli-seconds
-    long delay = (arena->memid.is_pinned || _mi_preloading() ? -1 : mi_arena_purge_delay());
+    const long purge_delay = (arena->memid.is_pinned || _mi_preloading() ? -1 : mi_arena_purge_delay());
+    long delay = purge_delay;
     if (delay > 0 && _mi_size_of_slices(slice_count) >= mi_option_get_size(mi_option_arena_purge_immediate_size)) {
       delay = 0;  // purge directly
     }
-    if (delay == 0) {
-      mi_arena_purge(arena, slice_index, slice_count);  // while we still own the slices
+    // Nothing below the minimal purge size goes, here as in a pass (`mi_arena_try_purge`): of a range that is purged
+    // directly, only the whole groups in it. The slices before and after those go with the group that they are in.
+    const size_t minslices = (delay == 0 ? mi_arena_purge_min_slices() : 1);
+    size_t whole_index = slice_index;
+    size_t whole_count = slice_count;
+    if (minslices > 1) { mi_arena_purge_whole_groups(slice_index, slice_count, minslices, &whole_index, &whole_count); }
+    if (delay == 0 && whole_count > 0) {
+      mi_arena_purge(arena, whole_index, whole_count);  // while we still own the slices
     }
 
     // and make it available to others again
@@ -339,6 +349,9 @@ void _mi_arenas_free(mi_subproc_t* subproc, void* p, size_t size, mi_memid_t mem
     // Schedule only after the slices are free: a purge pass drops slices that it cannot claim.
     if (delay > 0) {
       mi_arena_schedule_purge(arena, slice_index, slice_count, delay);
+    }
+    else if (delay == 0 && whole_count < slice_count) {
+      mi_arena_purge_edges_at_free(arena, slice_index, slice_count, whole_index, whole_count, minslices, purge_delay);
     }
   }
   else if (memid.memkind == MI_MEM_MALLOC) {
@@ -500,6 +513,48 @@ static bool mi_arena_try_purge_range(mi_arena_t* arena, size_t slice_index, size
   }
 }
 
+// The minimal purge size in slices. A pass takes the slices of an arena in groups of this many that start at a
+// multiple of it (`_mi_bitmap_forall_setc_rangesn`), and nothing else takes less. A power of two of at most
+// `MI_BFIELD_BITS`, so that a group is never split over two fields of a bitmap.
+static size_t mi_arena_purge_min_slices(void) {
+  const size_t slices = _mi_slice_count_of_size(_mi_os_minimal_purge_size());
+  size_t minslices = 1;
+  while (minslices < slices && minslices < MI_BFIELD_BITS) { minslices <<= 1; }
+  return minslices;
+}
+
+// The whole groups in a range of slices. `*whole_count` is 0 if there is none.
+static void mi_arena_purge_whole_groups(size_t slice_index, size_t slice_count, size_t minslices, size_t* whole_index, size_t* whole_count) {
+  const size_t lo = mi_align_up(slice_index, minslices);
+  const size_t hi = mi_align_down(slice_index + slice_count, minslices);
+  *whole_index = (lo < hi ? lo : slice_index);
+  *whole_count = (lo < hi ? hi - lo : 0);
+}
+
+// A range was purged at its free (`_mi_arenas_free`) but for the slices before and after its whole groups. Those are
+// in a group that the range has only a part of, and they are free now. With a purge delay a pass takes them as it
+// takes any slice, once their group is free as a whole. Without one there is no pass, so each of the two groups
+// goes now if all of it is free.
+static void mi_arena_purge_edges_at_free(mi_arena_t* arena, size_t slice_index, size_t slice_count, size_t whole_index, size_t whole_count, size_t minslices, long purge_delay) {
+  const size_t end = slice_index + slice_count;
+  const size_t head_count = (whole_count == 0 ? slice_count : whole_index - slice_index);
+  const size_t tail_index = (whole_count == 0 ? end : whole_index + whole_count);
+  if (purge_delay > 0) {
+    if (head_count > 0) { mi_arena_schedule_purge(arena, slice_index, head_count, purge_delay); }
+    if (tail_index < end) { mi_arena_schedule_purge(arena, tail_index, end - tail_index, purge_delay); }
+    return;
+  }
+  const size_t head_group = mi_align_down(slice_index, minslices);
+  const size_t tail_group = mi_align_down(end - 1, minslices);
+  const bool tail = (whole_count == 0 ? tail_group != head_group : tail_index < end);   // (a range with no whole group in it can still be in two)
+  if (head_count > 0 && head_group + minslices <= arena->slice_count) {
+    mi_arena_try_purge_range(arena, head_group, minslices);
+  }
+  if (tail && tail_group + minslices <= arena->slice_count) {
+    mi_arena_try_purge_range(arena, tail_group, minslices);
+  }
+}
+
 static bool mi_arena_try_purge_visitor(size_t slice_index, size_t slice_count, mi_arena_t* arena, void* arg) {
   mi_purge_visit_info_t* vinfo = (mi_purge_visit_info_t*)arg;
   const bool young = (vinfo->keep_young && !mi_bitmap_is_clearN(arena->slices_purge_young, slice_index, slice_count));
@@ -509,6 +564,12 @@ static bool mi_arena_try_purge_visitor(size_t slice_index, size_t slice_count, m
   }
   else if (!young && mi_arena_try_purge_range(arena, slice_index, slice_count)) {
     vinfo->any_purged = true;
+  }
+  else if (vinfo->keep_whole) {
+    // A slice of the group is in use again. No part of the group goes without it (there is a minimal purge size), so
+    // the bits stay as they were for the pass after that slice is freed, which is what schedules that pass:
+    // `any_kept` is not for this, no pass that comes sooner finds anything else here.
+    mi_bitmap_setN(arena->slices_purge, slice_index, slice_count, NULL);
   }
   else if (slice_count > 1) {
     // partly young, or failed to claim the full range: try each half
@@ -545,7 +606,7 @@ static int mi_arena_try_purge(mi_arena_t* arena, mi_msecs_t now, bool force, boo
   const bool late = (expire != 0 && now - expire >= interval);
 
   // we purge by at least `minslices` to not fragment transparent huge pages for example
-  const size_t minslices = _mi_slice_count_of_size(_mi_os_minimal_purge_size());
+  const size_t minslices = mi_arena_purge_min_slices();
 
   // go through all purge bits (this also clears them atomically, with max MI_BFIELD_BITS ranges at a time)
   mi_purge_visit_info_t vinfo = { !force && !late, minslices > 1, false, false };

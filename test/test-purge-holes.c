@@ -1712,6 +1712,9 @@ int main(void) {
   // No waiting here for the free blocks of a large page, which stay for `purge_holes_min_interval` after the last allocation
   // from it (`test-purge-holes-large.c` is about that): on a 32-bit target the 64 KiB blocks below are in one.
   mi_option_set(mi_option_purge_holes_min_interval, 0);
+  // The holes here are OS pages, and no hole goes below the minimal purge size, which is 2 MiB where transparent huge
+  // pages are left whole (`MI_ALLOW_THP=FULL`; `test-purge-min-size.c` is about that).
+  mi_option_set(mi_option_minimal_purge_size, (long)(_mi_os_page_size() / 1024) /* KiB */);
   fprintf(stderr, "purge_holes is %s, os page size is %zu\n",
           (purging_enabled ? "ON" : "OFF"), (size_t)_mi_os_page_size());
 

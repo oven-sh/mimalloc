@@ -649,6 +649,9 @@ static void test_scavenger_stop(void) {
 }
 
 int main(void) {
+  // The holes that the sweeps here take are OS pages, and no hole goes below the minimal purge size, which is 2 MiB
+  // where transparent huge pages are left whole (`MI_ALLOW_THP=FULL`). (Setting an option starts nothing.)
+  mi_option_set(mi_option_minimal_purge_size, (long)(sysconf(_SC_PAGESIZE) / 1024) /* KiB */);
   test_lazy_start_and_signals();   // first: nothing may have started the scavenger yet
   test_park_floor();        // (before the others leave free blocks of their own to be purged)
   test_handoff_sweeps();
