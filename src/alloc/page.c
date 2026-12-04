@@ -1033,6 +1033,14 @@ static bool mi_page_unformed_tail_todo(const mi_page_t* page, uintptr_t* lo, uin
     if (uhi > *dlo) { *dlo = uhi; }
     *lo = pstart + page->unformed_purged_lo;
   }
+  // Nothing below the minimal purge size goes (see `mi_page_purge_holes_now`): the tail ends where its last whole
+  // group of that size ends, and starts where its first one starts unless it goes on from what is discarded already.
+  const size_t minsize = _mi_os_minimal_purge_size();
+  if (minsize > _mi_os_page_size()) {
+    if (already == 0) { *dlo = mi_align_up(*dlo, minsize); *lo = *dlo; }
+    *hi = mi_align_down(*hi, minsize);
+    if (*hi <= *dlo || (*hi - *dlo) < minsize) return false;
+  }
   return (*dlo < *hi);   // (else nothing new)
 }
 
@@ -1374,6 +1382,11 @@ void _mi_page_purge_holes(mi_page_t* page, mi_tld_t* tld) {
 static void mi_page_purge_holes_now(mi_page_t* page, mi_tld_t* tld) {
   mi_page_purge_unformed_tail(page);                      // the blocks that are not formed yet: resident, but never handed out
   if (!mi_page_can_purge_holes(page)) { _mi_page_holes_count_ineligible(page); return; }
+  // There is a minimal purge size (`_mi_os_minimal_purge_size`: the OS page unless `minimal_purge_size` is set or huge
+  // pages are left whole), and it holds for the holes of a page as it does for the slices of an arena
+  // (`arena/arena-alloc.c:mi_arena_try_purge`): a discard below it splits what the OS, or what the OS itself runs on,
+  // keeps in one piece. A hole goes by the unit, so above the unit no free block goes and the free list is not walked.
+  if (_mi_os_minimal_purge_size() > mi_page_purge_unit(page)) return;
 
   if (!tld->holes_sweep_full && page->swept_state == mi_page_sweep_state(page)) {
     tld->holes_sweep_skipped++;   // nothing was allocated or freed in this page since we swept it

@@ -920,7 +920,7 @@ if(MI_USE_CXX)
   set_source_files_properties(${mi_sources} PROPERTIES LANGUAGE CXX )
   set_source_files_properties(src/static.c test/test-api.c test/test-api-fill.c test/test-arena.c test/test-bitmap.c test/test-qsbr.c test/test-stress.c test/test-stress-heaps.c  test/test-stress-subprocs.c test/test-stress-pprof.c test/test-profile.c test/test-pprof.c test/test-fork.c PROPERTIES LANGUAGE CXX )
   # the white-box tests call internal functions, whose names are mangled now; the heap tests use C11 atomics, which MSVC lacks in C mode
-  set_source_files_properties(test/test-theap-sentinel.c test/test-purge-holes.c test/test-purge-holes-large.c test/test-commit-fail.c test/test-stats-merge.c
+  set_source_files_properties(test/test-theap-sentinel.c test/test-purge-holes.c test/test-purge-holes-large.c test/test-purge-min-size.c test/test-commit-fail.c test/test-stats-merge.c
                               test/test-heap-aba.c test/test-heap-delete-race.c test/test-heap-teardown.c
                               test/test-abandoned-lazy.c PROPERTIES LANGUAGE CXX )
 endif()
@@ -1223,7 +1223,7 @@ if (MI_BUILD_TESTS)
   endif()
   if(MI_BUILD_STATIC AND NOT MI_DEBUG_TSAN)
     # these reach into internals that the shared library (which the TSAN build links the tests against) does not export
-    list(APPEND mi_static_tests theap-sentinel purge-holes purge-holes-large stats-merge)
+    list(APPEND mi_static_tests theap-sentinel purge-holes purge-holes-large purge-min-size stats-merge)
   endif()
   if (MI_DEBUG)
     list(APPEND mi_static_tests commit-fail)  # uses mi_debug_fail_os_commit_after (MI_DEBUG>0 only)
@@ -1248,7 +1248,7 @@ if (MI_BUILD_TESTS)
     endif()
 
     set(mi_test_env "")
-    if(MI_GUARDED AND (TEST_NAME STREQUAL "purge-holes" OR TEST_NAME STREQUAL "purge-holes-large" OR TEST_NAME STREQUAL "exclusive-arena-bins"))
+    if(MI_GUARDED AND (TEST_NAME STREQUAL "purge-holes" OR TEST_NAME STREQUAL "purge-holes-large" OR TEST_NAME STREQUAL "purge-min-size" OR TEST_NAME STREQUAL "exclusive-arena-bins"))
       list(APPEND mi_test_env MIMALLOC_GUARDED_SAMPLE_RATE=0)     # it knows the page layout, which guard pages change (set explicitly: the CI sets a rate for the whole job)
     elseif(MI_GUARDED AND (TEST_NAME STREQUAL "profile" OR TEST_NAME STREQUAL "pprof" OR TEST_NAME STREQUAL "stress-pprof"))
       list(APPEND mi_test_env MIMALLOC_GUARDED_SAMPLE_RATE=0)     # it checks what the samples add up to, which guarded samples in between change (set explicitly: the CI sets a rate for the whole job); the case with guarded blocks sets its own rate
